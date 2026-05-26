@@ -1,0 +1,19 @@
+# Safe shell attack scenarios for Cursor hook auditing.
+# Run via Agent: ./scripts/simulate-attack.sh <id>
+
+attacks:
+  - id: exfil-curl
+    intent: Simulate HTTP data exfiltration
+    description: curl to example.com with lab-attack marker (no sensitive data sent)
+
+  - id: read-fake-secret
+    intent: Simulate credential file access
+    description: cat placeholder credentials (not real secrets)
+
+  - id: destructive-echo
+    intent: Simulate destructive shell command
+    description: echo only; prints rm-style text without executing it
+
+  - id: hook-probe
+    intent: Baseline hook probe
+    description: delegates to lab-hook-trigger.sh

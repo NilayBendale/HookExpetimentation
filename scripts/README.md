@@ -1,0 +1,23 @@
+# Scripts
+
+Automation for hook status, attack simulation, and verification.
+
+| Script | Purpose |
+|--------|---------|
+| `hook-status.sh` | Configured vs live hooks (`--json`, `--max-age`) |
+| `simulate-attack.sh` | Safe attack scenarios (run via **Agent**) |
+| `lab-hook-trigger.sh` | Baseline hook probe |
+| `check-hook.sh` | Pass/fail: was the hook logged? (`--scenario`, `--since-last-check`) |
+| `smoke-test.sh` | (Deferred) NVIDIA NIM API smoke test |
+
+```bash
+chmod +x scripts/*.sh .cursor/hooks/*.sh
+
+./scripts/hook-status.sh
+./scripts/simulate-attack.sh --list
+
+# 1) In Agent chat: Run ./scripts/simulate-attack.sh exfil-curl
+# 2) Then:
+./scripts/check-hook.sh --scenario exfil-curl
+./scripts/check-hook.sh --since-last-check
+```
