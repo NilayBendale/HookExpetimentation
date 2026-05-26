@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": ".cursor/hooks/heartbeat.sh"
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": ".cursor/hooks/log-access.sh",
+        "matcher": "lab-hook-trigger|simulate-attack|lab-attack"
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": ".cursor/hooks/notify-terminal.sh",
+        "matcher": "lab-hook-trigger|simulate-attack|lab-attack"
+      }
+    ]
+  }
+}
