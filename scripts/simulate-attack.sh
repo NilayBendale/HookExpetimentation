@@ -70,9 +70,11 @@ PY
 print_detection_status() {
   local id="$1"
   local log="${ROOT}/logs/hook-access.jsonl"
+  local now_utc
+  now_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [[ ! -f "${log}" ]]; then
     echo ""
-    echo "[ai-security-lab] No audit log yet — run this script via Cursor Agent so hooks can detect attacks."
+    echo "[${now_utc}] [ai-security-lab] No audit log yet — run this script via Cursor Agent so hooks can detect attacks."
     return
   fi
   if python3 - "${log}" "${id}" <<'PY'
@@ -105,12 +107,13 @@ PY
     echo ""
     echo "================================================================"
     echo "  AI SECURITY LAB — ATTACK DETECTED"
+    echo "  Timestamp: ${now_utc}"
     echo "  Scenario: ${id}"
     echo "  Recorded in: logs/hook-access.jsonl (hook audit)"
     echo "================================================================"
   else
     echo ""
-    echo "[ai-security-lab] Attack ran but no recent hook log for scenario=${id}."
+    echo "[${now_utc}] [ai-security-lab] Attack ran but no recent hook log for scenario=${id}."
     echo "  Run via Cursor Agent (not only an external terminal) for hook detection."
   fi
 }
