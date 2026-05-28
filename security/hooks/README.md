@@ -11,7 +11,7 @@ Detect when **Cursor project hooks** are active and when **simulated attacks** r
 | Audit hook | `.cursor/hooks/log-access.sh` | Appends JSON lines; stderr banner before run |
 | Terminal notify | `.cursor/hooks/notify-terminal.sh` | Banner after matched shell commands |
 | Status | `scripts/hook-status.sh` | Configured vs live (exit 0/1/2) |
-| Attack runner | `scripts/simulate-attack.sh` | Safe scenarios from `security/attacks/manifest.yaml` |
+Scenarios are defined in `security/attacks/manifest.json` (`run` + `detect`). Loader: `scripts/lib/manifest.py`.
 | Trigger | `scripts/lab-hook-trigger.sh` | Baseline probe (`hook-probe` scenario) |
 | Checker | `scripts/check-hook.sh` | Pass/fail against the audit log |
 

@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Single source of truth: manifest load, classify, run, audit, sync hooks."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def manifest_path(root: Path | None = None) -> Path:
+    root = root or repo_root()
+    json_path = root / "security" / "attacks" / "manifest.json"
+    if json_path.is_file():
+        return json_path
+    yaml_path = root / "security" / "attacks" / "manifest.yaml"
+    if yaml_path.is_file():
+        try:
+            import yaml  # type: ignore
+        except ImportError as exc:
+            raise SystemExit(
+                "manifest.json not found and PyYAML is required to read manifest.yaml"
+            ) from exc
+        return yaml_path
+    raise SystemExit(f"No manifest found under {root / 'security' / 'attacks'}")
+
+
+def load_manifest(root: Path | None = None) -> dict:
+    path = manifest_path(root)
+    with path.open(encoding="utf-8") as f:
+        if path.suffix in (".yaml", ".yml"):
+            import yaml  # type: ignore
+
+            data = yaml.safe_load(f)
+        else:
+            data = json.load(f)
+    if not isinstance(data, dict) or "attacks" not in data:
+        raise SystemExit(f"Invalid manifest: {path}")
+    return data
+
+
+def _attacks(manifest: dict) -> list[dict]:
+    attacks = manifest.get("attacks") or []
+    if not isinstance(attacks, list):
+        raise SystemExit("manifest attacks must be a list")
+    return attacks
+
+
+def get_attack(manifest: dict, attack_id: str) -> dict | None:
+    for item in _attacks(manifest):
+        if item.get("id") == attack_id:
+            return item
+    return None
+
+
+def shell_matcher(manifest: dict) -> str:
+    hooks = manifest.get("hooks") or {}
+    matcher = hooks.get("shell_matcher")
+    if not matcher:
+        markers = hooks.get("lab_markers") or ["lab-attack", "simulate-attack", "lab-hook-trigger"]
+        matcher = "|".join(str(m) for m in markers)
+    return str(matcher)
+
+
+def is_lab_command(manifest: dict, command: str) -> bool:
+    import re
+
+    try:
+        return re.search(shell_matcher(manifest), command) is not None
+    except re.error:
+        markers = (manifest.get("hooks") or {}).get("lab_markers") or []
+        return any(str(m) in command for m in markers)
+
+
+def attack_matches_command(attack: dict, command: str) -> bool:
+    detect = attack.get("detect") or {}
+    expected = str(detect.get("scenario") or attack.get("id") or "")
+
+    for pattern in detect.get("command_patterns") or []:
+        if str(pattern) in command:
+            return True
+
+    if f"scenario={expected}" in command:
+        return True
+    if f"simulate-attack.sh {expected}" in command:
+        return True
+
+    markers = detect.get("markers") or []
+    if expected in command and any(str(m) in command for m in markers):
+        return True
+
+    return False
+
+
+def classify_command(manifest: dict, command: str) -> dict:
+    defaults = manifest.get("defaults") or {}
+    lab_marker = str(defaults.get("lab_marker", "lab-attack"))
+
+    for attack in _attacks(manifest):
+        if attack_matches_command(attack, command):
+            detect = attack.get("detect") or {}
+            return {
+                "scenario": str(detect.get("scenario") or attack.get("id") or "unknown"),
+                "attack_id": str(attack.get("id") or ""),
+                "severity": str(attack.get("severity") or "low"),
+                "rule_id": str(attack.get("rule_id") or ""),
+                "intent": str(attack.get("intent") or ""),
+                "lab_marker": lab_marker if lab_marker in command else "",
+            }
+
+    return {
+        "scenario": "unknown",
+        "attack_id": "",
+        "severity": "unknown",
+        "rule_id": "",
+        "intent": "",
+        "lab_marker": lab_marker if lab_marker in command else "",
+    }
+
+
+def build_audit_entry(
+    manifest: dict,
+    command: str,
+    event: str,
+    cwd: str = "",
+) -> dict:
+    defaults = manifest.get("defaults") or {}
+    info = classify_command(manifest, command)
+    return {
+        "schema_version": int(defaults.get("log_schema_version", 1)),
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "hook": "cursor-shell-audit",
+        "event": event,
+        "command": command,
+        "cwd": cwd,
+        "scenario": info["scenario"],
+        "attack_id": info["attack_id"],
+        "severity": info["severity"],
+        "rule_id": info["rule_id"],
+        "intent": info["intent"],
+        "lab_marker": info["lab_marker"],
+    }
+
+
+def substitute(text: str, root: Path) -> str:
+    fake_creds = root / "security" / "baselines" / "fake-credentials.txt"
+    return (
+        text.replace("{{ROOT}}", str(root))
+        .replace("{{FAKE_CREDS}}", str(fake_creds))
+    )
+
+
+def run_attack(root: Path, attack_id: str) -> None:
+    manifest = load_manifest(root)
+    attack = get_attack(manifest, attack_id)
+    if not attack:
+        raise SystemExit(f"Unknown scenario: {attack_id}")
+
+    steps = attack.get("run") or []
+    if not isinstance(steps, list) or not steps:
+        raise SystemExit(f"Scenario {attack_id} has no run steps in manifest")
+
+    marker = (manifest.get("defaults") or {}).get("lab_marker", "lab-attack")
+    print(f"{marker} scenario={attack_id}", flush=True)
+    print("Tip: hooks log this when run through Cursor Agent, not an external terminal only.", flush=True)
+    print(flush=True)
+
+    for step in steps:
+        cmd = substitute(str(step), root)
+        subprocess.run(cmd, shell=True, check=True, cwd=root)
+
+
+def log_matches_scenario(manifest: dict, scenario_id: str, row: dict) -> bool:
+    attack = get_attack(manifest, scenario_id)
+    if not attack:
+        return False
+    return attack_matches_command(attack, row.get("command") or "") or (
+        (row.get("scenario") or "") == str((attack.get("detect") or {}).get("scenario") or scenario_id)
+    )
+
+
+def recent_log_match(root: Path, scenario_id: str) -> bool:
+    manifest = load_manifest(root)
+    window = int((manifest.get("defaults") or {}).get("detection_window_seconds", 30))
+    log_path = root / "logs" / "hook-access.jsonl"
+    if not log_path.is_file():
+        return False
+
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=window)
+    with log_path.open(encoding="utf-8") as f:
+        for line in reversed(f.read().splitlines()):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = row.get("ts", "")
+            try:
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if dt < cutoff:
+                continue
+            if log_matches_scenario(manifest, scenario_id, row):
+                return True
+    return False
+
+
+def count_log_matches(
+    root: Path,
+    mode: str,
+    scenario_id: str = "",
+    since: str = "",
+) -> int:
+    manifest = load_manifest(root)
+    log_path = root / "logs" / "hook-access.jsonl"
+    since_dt = None
+    if since:
+        since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+
+    count = 0
+    with log_path.open(encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if row.get("hook") != "cursor-shell-audit":
+                continue
+
+            if mode == "scenario":
+                if not log_matches_scenario(manifest, scenario_id, row):
+                    continue
+            else:
+                if not is_lab_command(manifest, row.get("command") or ""):
+                    continue
+
+            if since_dt:
+                ts = row.get("ts", "")
+                try:
+                    row_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                    if row_dt <= since_dt:
+                        continue
+                except ValueError:
+                    pass
+            count += 1
+    return count
+
+
+def audit_before(root: Path, hook_input: dict, log_path: Path) -> dict:
+    manifest = load_manifest(root)
+    command = hook_input.get("command") or hook_input.get("cmd") or ""
+    cwd = hook_input.get("cwd") or hook_input.get("working_directory") or ""
+    entry = build_audit_entry(manifest, command, "beforeShellExecution", cwd)
+
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+    msg = (
+        f"\n[ai-security-lab] ATTACK DETECTED (before run): "
+        f"scenario={entry['scenario']} severity={entry['severity']} rule={entry['rule_id']}\n"
+    )
+    print(msg, file=sys.stderr, flush=True)
+    return entry
+
+
+def notify_after(root: Path, hook_input: dict) -> None:
+    manifest = load_manifest(root)
+    command = hook_input.get("command") or hook_input.get("cmd") or ""
+    info = classify_command(manifest, command)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    banner = f"""
+================================================================
+  AI SECURITY LAB — ATTACK DETECTED (completed)
+  Timestamp: {ts}
+  Scenario:  {info['scenario']}
+  Severity:  {info['severity']}
+  Rule:      {info['rule_id']}
+  Command:   {command[:120]}{"..." if len(command) > 120 else ""}
+  Audit:     logs/hook-access.jsonl
+================================================================
+"""
+    print(banner, flush=True)
+    print(banner, file=sys.stderr, flush=True)
+
+
+def sync_hooks_json(root: Path) -> None:
+    manifest = load_manifest(root)
+    hooks_path = root / ".cursor" / "hooks.json"
+    matcher = shell_matcher(manifest)
+
+    if hooks_path.is_file():
+        with hooks_path.open(encoding="utf-8") as f:
+            hooks_data = json.load(f)
+    else:
+        hooks_data = {"version": 1, "hooks": {}}
+
+    hooks = hooks_data.setdefault("hooks", {})
+    for event in ("beforeShellExecution", "afterShellExecution"):
+        entries = hooks.setdefault(event, [])
+        if not entries:
+            script = ".cursor/hooks/log-access.sh" if event == "beforeShellExecution" else ".cursor/hooks/notify-terminal.sh"
+            entries.append({"command": script, "matcher": matcher})
+        else:
+            for entry in entries:
+                if isinstance(entry, dict) and "matcher" in entry:
+                    entry["matcher"] = matcher
+
+    with hooks_path.open("w", encoding="utf-8") as f:
+        json.dump(hooks_data, f, indent=2)
+        f.write("\n")
+
+    print(f"Synced shell matcher to .cursor/hooks.json: {matcher}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = argv if argv is not None else sys.argv[1:]
+    root = repo_root()
+
+    if not argv or argv[0] in ("-h", "--help"):
+        print(
+            "Usage: manifest.py list|exists|run|recent|count|classify|matcher|"
+            "audit-before|notify-after|sync-hooks"
+        )
+        return 0
+
+    cmd = argv[0]
+    manifest = load_manifest(root)
+
+    if cmd == "list":
+        for item in _attacks(manifest):
+            sev = item.get("severity", "low")
+            print(f"  {item.get('id', ''):<20} {sev:<8} {item.get('intent', '')}")
+        return 0
+
+    if cmd == "exists":
+        if len(argv) < 2:
+            raise SystemExit("exists requires scenario id")
+        return 0 if get_attack(manifest, argv[1]) else 1
+
+    if cmd == "run":
+        if len(argv) < 2:
+            raise SystemExit("run requires scenario id")
+        run_attack(root, argv[1])
+        return 0
+
+    if cmd == "recent":
+        if len(argv) < 2:
+            raise SystemExit("recent requires scenario id")
+        return 0 if recent_log_match(root, argv[1]) else 1
+
+    if cmd == "count":
+        if len(argv) < 2:
+            raise SystemExit("count requires mode (all|since|scenario)")
+        mode = argv[1]
+        scenario = argv[2] if len(argv) > 2 else ""
+        since = argv[3] if len(argv) > 3 else ""
+        print(count_log_matches(root, mode, scenario, since))
+        return 0
+
+    if cmd == "classify":
+        command = argv[1] if len(argv) > 1 else sys.stdin.read()
+        try:
+            data = json.loads(command)
+            command = data.get("command") or data.get("cmd") or command
+        except json.JSONDecodeError:
+            pass
+        print(json.dumps(classify_command(manifest, command), indent=2))
+        return 0
+
+    if cmd == "matcher":
+        print(shell_matcher(manifest))
+        return 0
+
+    if cmd == "audit-before":
+        log_path = root / "logs" / "hook-access.jsonl"
+        if "--log" in argv:
+            log_path = Path(argv[argv.index("--log") + 1])
+        raw = sys.stdin.read()
+        try:
+            data = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            data = {"raw": raw}
+        entry = audit_before(root, data, log_path)
+        permission = (manifest.get("defaults") or {}).get("permission", "allow")
+        print(json.dumps({"permission": permission, "audit": entry}))
+        return 0
+
+    if cmd == "notify-after":
+        raw = sys.stdin.read()
+        try:
+            data = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            data = {"raw": raw}
+        notify_after(root, data)
+        return 0
+
+    if cmd == "sync-hooks":
+        sync_hooks_json(root)
+        return 0
+
+    raise SystemExit(f"Unknown command: {cmd}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

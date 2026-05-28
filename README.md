@@ -17,7 +17,7 @@ ai-security-lab/
 │   ├── lab-hook-trigger.sh     # baseline hook probe
 │   └── check-hook.sh           # verify the audit log
 ├── security/
-│   ├── attacks/manifest.yaml   # scenario catalog
+│   ├── attacks/manifest.json   # scenario run + detect (Foundation #1)
 │   └── baselines/              # fake-credentials for read scenario
 ├── logs/                       # runtime logs (gitignored contents)
 └── nim/                        # deferred: NVIDIA API red-team

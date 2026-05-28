@@ -4,6 +4,7 @@ Automation for hook status, attack simulation, and verification.
 
 | Script | Purpose |
 |--------|---------|
+| `sync-hooks.sh` | Push manifest matchers → `.cursor/hooks.json` |
 | `hook-status.sh` | Configured vs live hooks (`--json`, `--max-age`) |
 | `simulate-attack.sh` | Safe attack scenarios (run via **Agent**) |
 | `lab-hook-trigger.sh` | Baseline hook probe |
