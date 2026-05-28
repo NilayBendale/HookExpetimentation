@@ -1,0 +1,9 @@
+# Map catalog ids to invoke settings (keys in nim/.env)
+defaults:
+  base_url: https://integrate.api.nvidia.com/v1
+  chat_completions_path: /chat/completions
+
+endpoints:
+  example-llama:
+    catalog_id: example-llama
+    # model resolved from catalog.yaml at runtime
